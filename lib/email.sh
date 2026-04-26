@@ -142,7 +142,10 @@ send_weekly_digest() {
         local total_size=0
 
         while IFS='|' read -r entry_date site status size error; do
-            [[ -z "${entry_date}" ]] && continue
+            # Skip malformed records — date must be YYYY-MM-DD and size numeric.
+            # Without this a single corrupt line can crash the whole digest.
+            [[ "${entry_date}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || continue
+            [[ "${size}" =~ ^[0-9]+$ ]] || size=0
 
             if [[ "${site}" != "${current_site}" ]]; then
                 current_site="${site}"
