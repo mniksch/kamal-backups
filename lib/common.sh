@@ -189,12 +189,18 @@ cleanup_temp_files() {
 
 # Track backup status for weekly digest
 # Usage: record_backup_status "site_name" "success|failure" "size_bytes" "error_message"
+# Defensive sanitization keeps a single line per record even if a caller
+# passes a multi-line or non-numeric size/error.
 record_backup_status() {
     local site="$1"
     local status="$2"
     local size="${3:-0}"
     local error="${4:-}"
     local status_file="${LOG_DIR}/backup_status.log"
+
+    [[ "${size}" =~ ^[0-9]+$ ]] || size=0
+    error="${error//$'\n'/ }"
+    error="${error//|/ }"
 
     echo "$(date '+%Y-%m-%d')|${site}|${status}|${size}|${error}" >> "${status_file}"
 }

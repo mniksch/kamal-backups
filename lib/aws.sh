@@ -36,10 +36,13 @@ test_aws_connection() {
     fi
 }
 
-# Check if an S3 bucket exists
+# Check if an S3 bucket exists.
+# AWS CLI v2 `head-bucket` prints a BucketArn/BucketRegion JSON object to
+# stdout — discard it so callers using command substitution don't capture
+# it alongside legitimate output.
 bucket_exists() {
     local bucket="$1"
-    aws s3api head-bucket --bucket "${bucket}" 2>/dev/null
+    aws s3api head-bucket --bucket "${bucket}" >/dev/null 2>&1
 }
 
 # Create an S3 bucket if it doesn't exist
