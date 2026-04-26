@@ -29,37 +29,40 @@ send_email() {
         return 1
     fi
 
+    if ! command_exists jq; then
+        log_error "jq is required to build the SES request payload. Install with: apt install jq"
+        return 1
+    fi
+
     log_info "Sending email: ${subject}"
 
-    # Create JSON payload for SES
+    # Build the JSON payload via jq so every value is correctly escaped.
+    # Using direct interpolation would break if any field contained "  or \.
     local json_body
-    json_body=$(cat <<EOF
-{
-    "Source": "${EMAIL_FROM}",
-    "Destination": {
-        "ToAddresses": ["${EMAIL_TO}"]
-    },
-    "Message": {
-        "Subject": {
-            "Data": "${subject}",
-            "Charset": "UTF-8"
-        },
-        "Body": {
-            "Text": {
-                "Data": $(echo "${body}" | jq -Rs .),
-                "Charset": "UTF-8"
+    if ! json_body=$(jq -n \
+        --arg from "${EMAIL_FROM}" \
+        --arg to "${EMAIL_TO}" \
+        --arg subject "${subject}" \
+        --arg body "${body}" \
+        '{
+            Source: $from,
+            Destination: { ToAddresses: [$to] },
+            Message: {
+                Subject: { Data: $subject, Charset: "UTF-8" },
+                Body:    { Text: { Data: $body, Charset: "UTF-8" } }
             }
-        }
-    }
-}
-EOF
-)
+        }'); then
+        log_error "Failed to build SES JSON payload"
+        return 1
+    fi
 
-    if aws ses send-email --cli-input-json "${json_body}" &>/dev/null; then
+    # Capture stderr so a failure leaves a useful trail in the log.
+    local ses_output
+    if ses_output=$(aws ses send-email --cli-input-json "${json_body}" 2>&1); then
         log_success "Email sent successfully"
         return 0
     else
-        log_error "Failed to send email"
+        log_error "Failed to send email: ${ses_output}"
         return 1
     fi
 }
@@ -115,67 +118,61 @@ send_weekly_digest() {
         return 0
     fi
 
+    # Monday of the current week when the digest fires on Sunday: 6 days back.
+    # get_weekly_status uses the same window, keeping title and contents aligned.
     local week_start
-    week_start=$(date -d 'last Sunday - 6 days' '+%Y-%m-%d' 2>/dev/null || \
-                 date -v-sunday -v-6d '+%Y-%m-%d' 2>/dev/null || \
+    week_start=$(date -d '6 days ago' '+%Y-%m-%d' 2>/dev/null || \
+                 date -v-6d '+%Y-%m-%d' 2>/dev/null || \
                  date '+%Y-%m-%d')
 
     local subject="[BACKUP DIGEST] Week of ${week_start}"
 
-    # Build digest from status log
-    local body
-    body=$(cat <<EOF
-WEEKLY BACKUP DIGEST
-Week of ${week_start}
+    local nl=$'\n'
+    local body="WEEKLY BACKUP DIGEST${nl}Week of ${week_start}${nl}${nl}"
 
-EOF
-)
-
-    # Get weekly status
     local status_data
     status_data=$(get_weekly_status)
 
     if [[ -z "${status_data}" ]]; then
-        body+="No backup activity recorded this week.\n"
+        body+="No backup activity recorded this week.${nl}"
     else
-        # Group by site
         local current_site=""
         local success_count=0
         local failure_count=0
         local total_size=0
 
-        while IFS='|' read -r date site status size error; do
+        while IFS='|' read -r entry_date site status size error; do
+            [[ -z "${entry_date}" ]] && continue
+
             if [[ "${site}" != "${current_site}" ]]; then
-                if [[ -n "${current_site}" ]]; then
-                    body+="\n"
-                fi
                 current_site="${site}"
-                body+="\nSite: ${current_site}\n"
+                body+="${nl}Site: ${current_site}${nl}"
             fi
 
             local day_name
-            day_name=$(date -d "${date}" '+%a' 2>/dev/null || date -j -f "%Y-%m-%d" "${date}" '+%a' 2>/dev/null)
+            day_name=$(date -d "${entry_date}" '+%a' 2>/dev/null || \
+                       date -j -f "%Y-%m-%d" "${entry_date}" '+%a' 2>/dev/null || \
+                       echo "${entry_date}")
 
             if [[ "${status}" == "success" ]]; then
-                body+="  ${day_name}: ✓ $(format_bytes "${size}")\n"
+                body+="  ${day_name}: ✓ $(format_bytes "${size}")${nl}"
                 success_count=$((success_count + 1))
                 total_size=$((total_size + size))
             else
-                body+="  ${day_name}: ✗ ${error}\n"
+                body+="  ${day_name}: ✗ ${error}${nl}"
                 failure_count=$((failure_count + 1))
             fi
         done <<< "${status_data}"
 
-        body+="\n"
-        body+="----------------------------------------\n"
-        body+="Summary:\n"
-        body+="  Successful backups: ${success_count}\n"
-        body+="  Failed backups: ${failure_count}\n"
-        body+="  Total data backed up: $(format_bytes "${total_size}")\n"
+        body+="${nl}"
+        body+="----------------------------------------${nl}"
+        body+="Summary:${nl}"
+        body+="  Successful backups: ${success_count}${nl}"
+        body+="  Failed backups: ${failure_count}${nl}"
+        body+="  Total data backed up: $(format_bytes "${total_size}")${nl}"
     fi
 
-    body+="\n"
-    body+="This is an automated message from kamal-backups.\n"
+    body+="${nl}This is an automated message from kamal-backups.${nl}"
 
     send_email "${subject}" "${body}"
 }

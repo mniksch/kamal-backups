@@ -9,6 +9,10 @@
 
 set -euo pipefail
 
+# Cron runs with PATH=/usr/bin:/bin, which excludes the typical AWS CLI v2
+# install location. Prepend the common bins so docker, aws, jq, etc. resolve.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:${PATH}}"
+
 # Get script directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -122,6 +126,11 @@ main() {
     # Load configuration
     load_all_configs
 
+    # Email notifications need jq; we can only check after configs are loaded.
+    if ! check_email_prerequisites; then
+        die "Email prerequisites check failed"
+    fi
+
     # Configure AWS
     if ! configure_aws_credentials; then
         die "Failed to configure AWS credentials"
@@ -180,10 +189,11 @@ main() {
         log_info "Failed: ${failed_sites}"
     fi
 
-    # Send weekly digest if it's Sunday
+    # Send weekly digest if it's Sunday. A digest failure must not mask
+    # the backup result, so swallow its exit code here.
     if is_digest_day; then
         log_info "Sunday detected - sending weekly digest"
-        send_weekly_digest
+        send_weekly_digest || log_warn "Weekly digest failed to send"
     fi
 
     log_info "=========================================="

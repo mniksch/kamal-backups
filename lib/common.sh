@@ -155,6 +155,23 @@ check_prerequisites() {
     return 0
 }
 
+# Verify that jq is available when email notifications are enabled.
+# Without jq, send_email cannot build a valid SES payload and emails fail
+# silently. Call this after load_all_configs.
+check_email_prerequisites() {
+    if [[ "${EMAIL_ENABLED:-false}" != "true" ]]; then
+        return 0
+    fi
+
+    if ! command_exists jq; then
+        log_error "EMAIL_ENABLED=true but jq is not installed."
+        log_error "Install jq (apt install jq) or set EMAIL_ENABLED=false in config/email.conf."
+        return 1
+    fi
+
+    return 0
+}
+
 # Secure file creation (chmod 600)
 create_secure_file() {
     local filepath="$1"
@@ -183,10 +200,13 @@ record_backup_status() {
 }
 
 # Get backup status for the past week (for weekly digest)
+# Window: today and the previous 6 days, inclusive (7 days total).
 get_weekly_status() {
     local status_file="${LOG_DIR}/backup_status.log"
     local week_ago
-    week_ago=$(date -d '7 days ago' '+%Y-%m-%d' 2>/dev/null || date -v-7d '+%Y-%m-%d' 2>/dev/null)
+    week_ago=$(date -d '6 days ago' '+%Y-%m-%d' 2>/dev/null || \
+               date -v-6d '+%Y-%m-%d' 2>/dev/null || \
+               date '+%Y-%m-%d')
 
     if [[ -f "${status_file}" ]]; then
         awk -F'|' -v since="${week_ago}" '$1 >= since' "${status_file}"
